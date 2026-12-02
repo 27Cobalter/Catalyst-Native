@@ -481,4 +481,113 @@ describe("PinEditorModal", () => {
 
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
+
+  describe("BOOTH から取り込む", () => {
+    const boothJson = {
+      name: "Milltina",
+      shop: { name: "DOLOS art", subdomain: "dolosart", url: "https://dolosart.booth.pm/" },
+      category: { name: "3Dキャラクター" },
+    };
+    const shopAuthor = { id: "a-shop", platformIdentifier: "dolosart", platform: null, name: "DOLOS art" };
+    const fetchMock = jest.fn();
+
+    beforeEach(() => {
+      fetchMock.mockReset();
+      fetchMock.mockResolvedValue({ ok: true, json: async () => boothJson });
+      global.fetch = fetchMock;
+    });
+
+    const openCreateWithUrl = async (url: string) => {
+      await tapCanvas(200, 200);
+      await fireEvent.press(screen.getByText("新しいアイテムを作成"));
+      await fireEvent.changeText(screen.getByPlaceholderText("https://booth.pm/ja/items/..."), url);
+    };
+
+    it("BOOTH の商品ページでなければ取り込めない", async () => {
+      await renderEditor([]);
+
+      await openCreateWithUrl("https://example.com/items/1");
+
+      expect(screen.getByRole("button", { name: "BOOTH から取り込む" })).toBeDisabled();
+    });
+
+    it("名前・URL・種類と、登録済みのショップの作者を埋める", async () => {
+      const { client, onDone } = await renderEditor([]);
+      client.epiclese.v1.authors.get.mockResolvedValue({
+        // 名前や ID の部分一致で、ほかの作者も返ってくる
+        data: { items: [{ ...shopAuthor, id: "a-other", platformIdentifier: "dolosart2" }, shopAuthor] },
+      });
+
+      await openCreateWithUrl("https://dolosart.booth.pm/items/6538026");
+      await fireEvent.press(screen.getByText("BOOTH から取り込む"));
+
+      expect(fetchMock).toHaveBeenCalledWith("https://booth.pm/ja/items/6538026.json", expect.anything());
+      expect(client.epiclese.v1.authors.get).toHaveBeenCalledWith({ query: { q: "dolosart" }, throwOnError: true });
+      expect(screen.getByDisplayValue("Milltina")).toBeTruthy();
+      await fireEvent.press(screen.getByText("戻る"));
+      await fireEvent.press(screen.getByText("完了"));
+
+      expect(onDone.mock.calls[0][0]).toEqual([
+        {
+          x: 5000,
+          y: 5000,
+          order: 0,
+          type: "avatar",
+          name: "Milltina",
+          externalUrl: "https://booth.pm/ja/items/6538026",
+          author: { id: "a-shop", name: "DOLOS art", platformIdentifier: "dolosart", platform: "" },
+        },
+      ]);
+    });
+
+    it("ショップが作者として登録されていなければ、ショップの値を入れた登録画面を開く", async () => {
+      await renderEditor([]);
+
+      await openCreateWithUrl("https://booth.pm/ja/items/6538026");
+      await fireEvent.press(screen.getByText("BOOTH から取り込む"));
+
+      expect(screen.getByText("作者情報を入力")).toBeTruthy();
+      expect(screen.getByDisplayValue("DOLOS art")).toBeTruthy();
+      expect(screen.getByDisplayValue("https://dolosart.booth.pm/")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "なし（BOOTH のショップなど）", selected: true })).toBeOnTheScreen();
+    });
+
+    it("作者の検索に失敗したら作者は埋めず、登録画面も開かない", async () => {
+      const { client } = await renderEditor([]);
+      client.epiclese.v1.authors.get.mockRejectedValue(new Error("network"));
+
+      await openCreateWithUrl("https://booth.pm/ja/items/6538026");
+      await fireEvent.press(screen.getByText("BOOTH から取り込む"));
+
+      expect(screen.getByText("アイテムを新規作成")).toBeTruthy();
+      expect(screen.getByDisplayValue("Milltina")).toBeTruthy();
+      expect(screen.getByText("未選択")).toBeTruthy();
+    });
+
+    it("種類が分からないカテゴリなら、選んでいた種類のまま残す", async () => {
+      const { client, onDone } = await renderEditor([]);
+      client.epiclese.v1.authors.get.mockResolvedValue({ data: { items: [shopAuthor] } });
+      fetchMock.mockResolvedValue({ ok: true, json: async () => ({ ...boothJson, category: { name: "3Dテクスチャ" } }) });
+
+      await openCreateWithUrl("https://booth.pm/ja/items/6538026");
+      await fireEvent.press(screen.getByText("衣装"));
+      await fireEvent.press(screen.getByText("BOOTH から取り込む"));
+      await fireEvent.press(screen.getByText("戻る"));
+      await fireEvent.press(screen.getByText("完了"));
+
+      expect(onDone.mock.calls[0][0][0]).toMatchObject({ type: "cloth", name: "Milltina" });
+    });
+
+    it("取得できなければ知らせて、入力はそのまま残す", async () => {
+      await renderEditor([]);
+      fetchMock.mockResolvedValue({ ok: false, json: async () => ({}) });
+
+      await openCreateWithUrl("https://booth.pm/ja/items/1");
+      await fireEvent.changeText(screen.getByPlaceholderText("例：ネオンジャケット"), "Mine");
+      await fireEvent.press(screen.getByText("BOOTH から取り込む"));
+
+      expect(alert).toHaveBeenCalledWith("エラー", "BOOTH から商品の情報を取得できませんでした");
+      expect(screen.getByDisplayValue("Mine")).toBeTruthy();
+    });
+  });
 });

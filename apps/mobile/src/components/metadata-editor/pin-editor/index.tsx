@@ -23,7 +23,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { withUniwind } from "uniwind";
 
 import { PickerHeader } from "../picker-header";
-import { AuthorFormStep } from "../world-picker/author-form-step";
+import { AuthorFormStep, type AuthorFormValues } from "../world-picker/author-form-step";
 import { AuthorSearchStep } from "../world-picker/author-search-step";
 import { ItemCreateStep } from "./item-create-step";
 import { ItemSearchStep } from "./item-search-step";
@@ -54,6 +54,8 @@ export const PinEditorModal = ({ visible, media, pins, platform, platforms, onCa
   // アイテム検索の作者の絞り込み。アイテムを選んでピンが決まるまでは、作者の検索や新規作成を行き来しても持ち越す。
   // 次のピンは別の作者のアイテムのことが多いので、アイテムを選んだら外す
   const [authorFilter, setAuthorFilter] = useState<EpicleseAuthorResponse | null>(null);
+  // BOOTH から取り込んだショップの作者。編集中のピンで作者を登録するときに、最初から入れておく
+  const [authorDraft, setAuthorDraft] = useState<AuthorFormValues | undefined>();
   const activePin = activeIndex !== null ? draft[activeIndex] : undefined;
   // iOS の Modal は閉じるアニメーションの間も中身を描画し続ける。キャンセルで閉じたあとに、
   // 最近使ったアイテムや作者を取り直した結果が届いても、選ばず履歴にも入れない (ワールドのピッカーと同じ)
@@ -69,6 +71,7 @@ export const PinEditorModal = ({ visible, media, pins, platform, platforms, onCa
     setStep("canvas");
     setActiveIndex(null);
     setAuthorFilter(null);
+    setAuthorDraft(undefined);
     // 開いた時点の値から始めればよく、開いている間に親の値が変わっても下書きは作り直さない
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
@@ -76,6 +79,7 @@ export const PinEditorModal = ({ visible, media, pins, platform, platforms, onCa
   // 既存アイテムを選んだピンと何も入力していないピンは検索から、新規作成の途中のピンはその入力から開く
   const openPin = useCallback((index: number, pin: EditablePin) => {
     setActiveIndex(index);
+    setAuthorDraft(undefined);
     setStep(pin.reference || isPinUntouched(pin) ? "item-search" : "item-create");
   }, []);
 
@@ -235,6 +239,10 @@ export const PinEditorModal = ({ visible, media, pins, platform, platforms, onCa
               platform={platform}
               onChange={(patch) => updateActive((pin) => updateNewItem(pin, patch))}
               onPickAuthor={() => setStep("author-search")}
+              onRegisterAuthor={(values) => {
+                setAuthorDraft(values);
+                setStep("author-form");
+              }}
               onBackToSearch={() => setStep("item-search")}
               onDelete={deleteActive}
               onBack={backToCanvas}
@@ -274,6 +282,7 @@ export const PinEditorModal = ({ visible, media, pins, platform, platforms, onCa
             <AuthorFormStep
               platform={platform}
               platforms={platforms}
+              initialValues={authorDraft}
               onBack={() => setStep("author-search")}
               onSaved={selectAuthor}
             />
