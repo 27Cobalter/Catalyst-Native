@@ -20,20 +20,27 @@ const UniKeyboardAwareScrollView = withUniwind(KeyboardAwareScrollView);
 const PLATFORM_DESCRIPTION =
   "この作者が所属するプラットフォームを選択します。写真自体のプラットフォームと異なっていても構いません（例：BOOTH のショップのみを持つ作者）";
 
+// 登録画面に最初から入れておく値。platformId の null は「なし (BOOTH のショップなど)」
+export type AuthorFormValues = { platformId: string | null; name: string; platformIdentifier: string };
+
 type Props = {
   platform: EpiclesePlatformResponse;
   platforms: EpiclesePlatformResponse[];
+  // 省略すると、写真のプラットフォームを選んだ空の入力から始める
+  initialValues?: AuthorFormValues;
   onBack: () => void;
   onSaved: (author: EpicleseAuthorResponse) => void;
 };
 
-export const AuthorFormStep = ({ platform, platforms, onBack, onSaved }: Props) => {
+export const AuthorFormStep = ({ platform, platforms, initialValues, onBack, onSaved }: Props) => {
   const client = useAtomValue(clientAtom);
   const insets = useSafeAreaInsets();
   // null は「なし (BOOTH のショップなど)」。VR-SNS のアカウントを持たない作者を表す
-  const [platformId, setPlatformId] = useState<string | null>(platform.id);
-  const [name, setName] = useState("");
-  const [platformIdentifier, setPlatformIdentifier] = useState("");
+  const [platformId, setPlatformId] = useState<string | null>(
+    initialValues ? initialValues.platformId : platform.id,
+  );
+  const [name, setName] = useState(initialValues?.name ?? "");
+  const [platformIdentifier, setPlatformIdentifier] = useState(initialValues?.platformIdentifier ?? "");
   const [isSaving, setIsSaving] = useState(false);
   const canSave = name.trim() !== "" && platformIdentifier.trim() !== "" && !isSaving;
   const selectedPlatform = platforms.find((item) => item.id === platformId);
