@@ -1,4 +1,4 @@
-import { fetchBoothItem, parseBoothItemId, toBoothItem } from "./booth-item";
+import { fetchBoothItem, isShopAuthorId, parseBoothItemId, toBoothItem } from "./booth-item";
 
 const json = {
   id: 6538026,
@@ -46,20 +46,48 @@ describe("toBoothItem", () => {
   });
 
   it("種類に当たらないカテゴリでは種類を入れない", () => {
-    const item = toBoothItem("1", { ...json, category: { name: "3Dテクスチャ" } });
-    expect(item).not.toHaveProperty("type");
+    expect(toBoothItem("1", { ...json, category: { name: "3Dテクスチャ" } })).not.toHaveProperty("type");
+    expect(toBoothItem("1", { ...json, category: { name: "constructor" } })).not.toHaveProperty("type");
+  });
+
+  it("アイテム名の上限を超える名前は切り詰める", () => {
+    expect(toBoothItem("1", { ...json, name: "あ".repeat(200) })?.name).toHaveLength(128);
+    // 128 単位目が絵文字の前半なら、片割れを残さない
+    expect(toBoothItem("1", { ...json, name: `${"あ".repeat(127)}🎀` })?.name).toBe("あ".repeat(127));
   });
 
   it("名前やショップが無ければ null", () => {
     expect(toBoothItem("1", { ...json, name: " " })).toBeNull();
     expect(toBoothItem("1", { ...json, shop: { ...json.shop, subdomain: undefined } })).toBeNull();
+    // ショップの URL はサブドメインから組み立てるので、無くても取り込める
+    expect(toBoothItem("1", { ...json, shop: { ...json.shop, url: undefined } })?.shop.url).toBe(
+      "https://dolosart.booth.pm/",
+    );
     expect(toBoothItem("1", { name: "x" })).toBeNull();
     expect(toBoothItem("1", null)).toBeNull();
   });
 });
 
+describe("isShopAuthorId", () => {
+  it.each(["dolosart", "DolosArt", "https://dolosart.booth.pm/", "https://dolosart.booth.pm", "dolosart.booth.pm"])(
+    "%s は dolosart のショップ",
+    (id) => {
+      expect(isShopAuthorId(id, "dolosart")).toBe(true);
+    },
+  );
+
+  it.each(["dolosart2", "https://dolosart2.booth.pm/", "https://dolosart.booth.pm/items/1"])("%s は別物", (id) => {
+    expect(isShopAuthorId(id, "dolosart")).toBe(false);
+  });
+});
+
 describe("fetchBoothItem", () => {
   const fetchMock = jest.fn();
+  const originalFetch = global.fetch;
+
+  afterAll(() => {
+    global.fetch = originalFetch;
+  });
 
   beforeEach(() => {
     fetchMock.mockReset();

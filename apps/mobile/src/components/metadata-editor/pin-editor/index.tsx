@@ -53,7 +53,8 @@ export const PinEditorModal = ({ visible, media, pins, platform, platforms, onCa
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   // アイテム検索の作者の絞り込み。ピンごとではなく、モーダルを開いている間は持ち越す
   const [authorFilter, setAuthorFilter] = useState<EpicleseAuthorResponse | null>(null);
-  // BOOTH から取り込んだショップの作者。編集中のピンで作者を登録するときに、最初から入れておく
+  // BOOTH の取り込みから作者の登録画面を開いたときに、最初から入れておくショップの値。
+  // その登録画面を閉じたら捨て、検索から開いた登録画面や、あとで別のショップを取り込んだときに持ち越さない
   const [authorDraft, setAuthorDraft] = useState<AuthorFormValues | undefined>();
   const activePin = activeIndex !== null ? draft[activeIndex] : undefined;
   // iOS の Modal は閉じるアニメーションの間も中身を描画し続ける。キャンセルで閉じたあとに、
@@ -78,7 +79,6 @@ export const PinEditorModal = ({ visible, media, pins, platform, platforms, onCa
   // 既存アイテムを選んだピンと何も入力していないピンは検索から、新規作成の途中のピンはその入力から開く
   const openPin = useCallback((index: number, pin: EditablePin) => {
     setActiveIndex(index);
-    setAuthorDraft(undefined);
     setStep(pin.reference || isPinUntouched(pin) ? "item-search" : "item-create");
   }, []);
 
@@ -149,10 +149,17 @@ export const PinEditorModal = ({ visible, media, pins, platform, platforms, onCa
   const selectAuthor = useCallback(
     (author: EpicleseAuthorResponse) => {
       updateActive((pin) => updateNewItem(pin, { author: toPinAuthor(author) }));
+      setAuthorDraft(undefined);
       setStep("item-create");
     },
     [updateActive],
   );
+
+  // 取り込みから開いた登録画面は、来たアイテムの入力に戻る。作者の検索から開いたときは検索に戻る
+  const backFromAuthorForm = useCallback(() => {
+    setStep(authorDraft ? "item-create" : "author-search");
+    setAuthorDraft(undefined);
+  }, [authorDraft]);
 
   // Android の戻る操作はモーダル全体ではなく 1 つ前のステップに戻す
   const handleRequestClose = useCallback(() => {
@@ -160,7 +167,7 @@ export const PinEditorModal = ({ visible, media, pins, platform, platforms, onCa
       case "canvas":
         return confirmCancel();
       case "author-form":
-        return setStep("author-search");
+        return backFromAuthorForm();
       case "author-search":
         return setStep("item-create");
       case "author-filter":
@@ -169,7 +176,7 @@ export const PinEditorModal = ({ visible, media, pins, platform, platforms, onCa
       case "item-create":
         return backToCanvas();
     }
-  }, [backToCanvas, confirmCancel, step]);
+  }, [backFromAuthorForm, backToCanvas, confirmCancel, step]);
 
   return (
     <Modal
@@ -281,7 +288,7 @@ export const PinEditorModal = ({ visible, media, pins, platform, platforms, onCa
               platform={platform}
               platforms={platforms}
               initialValues={authorDraft}
-              onBack={() => setStep("author-search")}
+              onBack={backFromAuthorForm}
               onSaved={selectAuthor}
             />
           )}
