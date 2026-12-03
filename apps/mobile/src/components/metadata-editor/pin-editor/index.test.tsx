@@ -70,7 +70,9 @@ const renderEditor = async (initialPins: EditablePin[]) => {
           id: { get: jest.fn() },
         },
         authors: {
-          get: jest.fn(async () => ({ data: { items: [] as (typeof jacket.author)[] } })),
+          get: jest.fn(async () => ({
+            data: { items: [] as (typeof jacket.author)[], page: { next: null as number | null } },
+          })),
           id: { get: jest.fn() },
         },
       },
@@ -336,7 +338,10 @@ describe("PinEditorModal", () => {
     ]);
     const { client } = await renderEditor([]);
     client.epiclese.v1.authors.get.mockResolvedValue({
-      data: { items: [{ id: "a-2", platformIdentifier: "usr_2", platform: null, name: "Other" }] },
+      data: {
+        items: [{ id: "a-2", platformIdentifier: "usr_2", platform: null, name: "Other" }],
+        page: { next: null },
+      },
     });
 
     await openItemSearch();
@@ -357,7 +362,10 @@ describe("PinEditorModal", () => {
   it("アイテムを選ぶとその作者も記録し、絞り込みで作者を選んだだけでは記録しない", async () => {
     const { client } = await renderEditor([]);
     client.epiclese.v1.authors.get.mockResolvedValue({
-      data: { items: [{ id: "a-2", platformIdentifier: "usr_2", platform: null, name: "Other" }] },
+      data: {
+        items: [{ id: "a-2", platformIdentifier: "usr_2", platform: null, name: "Other" }],
+        page: { next: null },
+      },
     });
 
     await openItemSearch();
@@ -490,11 +498,20 @@ describe("PinEditorModal", () => {
     };
     const shopAuthor = { id: "a-shop", platformIdentifier: "dolosart", platform: null, name: "DOLOS art" };
     const fetchMock = jest.fn();
+    const originalFetch = global.fetch;
 
     beforeEach(() => {
       fetchMock.mockReset();
       fetchMock.mockResolvedValue({ ok: true, json: async () => boothJson });
       global.fetch = fetchMock;
+    });
+
+    afterAll(() => {
+      global.fetch = originalFetch;
+    });
+
+    const existingAuthorPin = pin(0, {
+      author: { id: "a-1", name: "Author", platformIdentifier: "usr_1", platform: "" },
     });
 
     const openCreateWithUrl = async (url: string) => {
@@ -515,14 +532,20 @@ describe("PinEditorModal", () => {
       const { client, onDone } = await renderEditor([]);
       client.epiclese.v1.authors.get.mockResolvedValue({
         // 名前や ID の部分一致で、ほかの作者も返ってくる
-        data: { items: [{ ...shopAuthor, id: "a-other", platformIdentifier: "dolosart2" }, shopAuthor] },
+        data: {
+          items: [{ ...shopAuthor, id: "a-other", platformIdentifier: "dolosart2" }, shopAuthor],
+          page: { next: null },
+        },
       });
 
       await openCreateWithUrl("https://dolosart.booth.pm/items/6538026");
       await fireEvent.press(screen.getByText("BOOTH から取り込む"));
 
       expect(fetchMock).toHaveBeenCalledWith("https://booth.pm/ja/items/6538026.json", expect.anything());
-      expect(client.epiclese.v1.authors.get).toHaveBeenCalledWith({ query: { q: "dolosart" }, throwOnError: true });
+      expect(client.epiclese.v1.authors.get).toHaveBeenCalledWith({
+        query: { q: "dolosart", limit: 100 },
+        throwOnError: true,
+      });
       expect(screen.getByDisplayValue("Milltina")).toBeTruthy();
       await fireEvent.press(screen.getByText("戻る"));
       await fireEvent.press(screen.getByText("完了"));
@@ -538,6 +561,89 @@ describe("PinEditorModal", () => {
           author: { id: "a-shop", name: "DOLOS art", platformIdentifier: "dolosart", platform: "" },
         },
       ]);
+    });
+
+    it("1 ページ目に無ければ次のページを見て、ID がショップの URL の作者も同じショップとみなす", async () => {
+      const { client, onDone } = await renderEditor([]);
+      client.epiclese.v1.authors.get
+        .mockResolvedValueOnce({
+          data: { items: [{ ...shopAuthor, id: "a-other", platformIdentifier: "dolosart2" }], page: { next: 2 } },
+        })
+        .mockResolvedValueOnce({
+          data: { items: [{ ...shopAuthor, platformIdentifier: "https://DolosArt.booth.pm/" }], page: { next: null } },
+        });
+
+      await openCreateWithUrl("https://booth.pm/ja/items/6538026");
+      await fireEvent.press(screen.getByText("BOOTH から取り込む"));
+      await fireEvent.press(screen.getByText("戻る"));
+      await fireEvent.press(screen.getByText("完了"));
+
+      // offset は件数ではなくページの番号なので、page.next をそのまま渡す
+      expect(client.epiclese.v1.authors.get).toHaveBeenLastCalledWith({
+        query: { q: "dolosart", limit: 100, offset: 2 },
+        throwOnError: true,
+      });
+      expect(onDone.mock.calls[0][0][0].author).toMatchObject({ id: "a-shop" });
+    });
+
+    it("既存アイテムから新規作成に進んでいても、作者は前のアイテムのものから取り込んだショップの作者に替える", async () => {
+      const { client, onDone } = await renderEditor([existingAuthorPin]);
+      client.epiclese.v1.authors.get.mockResolvedValue({ data: { items: [shopAuthor], page: { next: null } } });
+
+      await fireEvent.press(screen.getByText("Item 1"));
+      await fireEvent.press(screen.getByText("新しいアイテムを作成"));
+      await fireEvent.changeText(
+        screen.getByPlaceholderText("https://booth.pm/ja/items/..."),
+        "https://booth.pm/ja/items/1",
+      );
+      await fireEvent.press(screen.getByText("BOOTH から取り込む"));
+      await fireEvent.press(screen.getByText("戻る"));
+      await fireEvent.press(screen.getByText("完了"));
+
+      expect(onDone.mock.calls[0][0][0].author).toMatchObject({ id: "a-shop" });
+    });
+
+    it("ショップが未登録でも、選んでいた作者は残し、登録画面は開かない", async () => {
+      const { onDone } = await renderEditor([existingAuthorPin]);
+
+      await fireEvent.press(screen.getByText("Item 1"));
+      await fireEvent.press(screen.getByText("新しいアイテムを作成"));
+      await fireEvent.changeText(
+        screen.getByPlaceholderText("https://booth.pm/ja/items/..."),
+        "https://booth.pm/ja/items/1",
+      );
+      await fireEvent.press(screen.getByText("BOOTH から取り込む"));
+
+      expect(screen.getByText("アイテムを新規作成")).toBeTruthy();
+      await fireEvent.press(screen.getByText("戻る"));
+      await fireEvent.press(screen.getByText("完了"));
+      expect(onDone.mock.calls[0][0][0]).toMatchObject({ name: "Milltina", author: { id: "a-1" } });
+    });
+
+    it("5 ページ探しても見つからなければ諦め、未登録とは言い切れないので登録画面は開かない", async () => {
+      const { client } = await renderEditor([]);
+      client.epiclese.v1.authors.get.mockResolvedValue({ data: { items: [], page: { next: 9 } } });
+
+      await openCreateWithUrl("https://booth.pm/ja/items/1");
+      await fireEvent.press(screen.getByText("BOOTH から取り込む"));
+
+      expect(client.epiclese.v1.authors.get).toHaveBeenCalledTimes(5);
+      expect(screen.getByText("アイテムを新規作成")).toBeTruthy();
+      expect(screen.getByDisplayValue("Milltina")).toBeTruthy();
+    });
+
+    it("取り込みから開いた登録画面を戻るとアイテムの入力に戻り、手動の登録画面は空から始める", async () => {
+      await renderEditor([]);
+
+      await openCreateWithUrl("https://booth.pm/ja/items/1");
+      await fireEvent.press(screen.getByText("BOOTH から取り込む"));
+      expect(screen.getByText("作者情報を入力")).toBeTruthy();
+      await fireEvent.press(screen.getByText("戻る"));
+
+      expect(screen.getByText("アイテムを新規作成")).toBeTruthy();
+      await fireEvent.press(screen.getByText("未選択"));
+      await fireEvent.press(screen.getByText("見つからない場合は作者を登録"));
+      expect(screen.queryByDisplayValue("DOLOS art")).toBeNull();
     });
 
     it("ショップが作者として登録されていなければ、ショップの値を入れた登録画面を開く", async () => {
@@ -566,8 +672,11 @@ describe("PinEditorModal", () => {
 
     it("種類が分からないカテゴリなら、選んでいた種類のまま残す", async () => {
       const { client, onDone } = await renderEditor([]);
-      client.epiclese.v1.authors.get.mockResolvedValue({ data: { items: [shopAuthor] } });
-      fetchMock.mockResolvedValue({ ok: true, json: async () => ({ ...boothJson, category: { name: "3Dテクスチャ" } }) });
+      client.epiclese.v1.authors.get.mockResolvedValue({ data: { items: [shopAuthor], page: { next: null } } });
+      fetchMock.mockResolvedValue({
+        ok: true,
+        json: async () => ({ ...boothJson, category: { name: "3Dテクスチャ" } }),
+      });
 
       await openCreateWithUrl("https://booth.pm/ja/items/6538026");
       await fireEvent.press(screen.getByText("衣装"));

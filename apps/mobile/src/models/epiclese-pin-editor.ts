@@ -10,7 +10,7 @@ export type ContentRect = { x: number; y: number; width: number; height: number 
 // サーバーの METADATA_SCHEMA の上限。超えると保存全体が 400 になる
 export const MAX_PINS = 20;
 export const PIN_COORDINATE_MAX = 10000;
-const MAX_NAME_LENGTH = 128;
+export const MAX_NAME_LENGTH = 128;
 const MAX_DESCRIPTION_LENGTH = 1024;
 
 export const ITEM_TYPES = ["avatar", "cloth", "accessory", "hair", "gimmick", "other"] as const;

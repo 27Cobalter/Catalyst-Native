@@ -6,17 +6,24 @@ import {
   CatalystText,
   CatalystTextField,
 } from "@/components/design-system";
-import { fetchBoothItem, parseBoothItemId } from "@/lib/booth-item";
+import { fetchBoothItem, isShopAuthorId, parseBoothItemId } from "@/lib/booth-item";
 import { clientAtom } from "@/models/atoms/credential";
-import { ITEM_TYPE_LABELS, ITEM_TYPES, toPinAuthor, type EditablePin } from "@/models/epiclese-pin-editor";
+import {
+  ITEM_TYPE_LABELS,
+  ITEM_TYPES,
+  MAX_NAME_LENGTH,
+  toPinAuthor,
+  type EditablePin,
+} from "@/models/epiclese-pin-editor";
 import type {
   Catalyst,
   EpicleseAuthorResponse,
+  EpicleseAuthorsResponse,
   EpiclesePlatformResponse,
 } from "@natsuneko-laboratory/catalyst-sdk";
 import { useAtomValue } from "jotai";
 import { Check } from "lucide-react-native";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
@@ -30,6 +37,10 @@ import { TEXT_INPUT_CLASS_NAME } from "../world-picker/world-form-step";
 
 const UniCheck = withUniwind(Check);
 const UniKeyboardAwareScrollView = withUniwind(KeyboardAwareScrollView);
+
+// 名前と ID の部分一致なので、ありふれたサブドメインでは件数が多い。既定の 20 件より大きく取り、往復を減らす
+const AUTHOR_PAGE_SIZE = 100;
+const MAX_AUTHOR_PAGES = 5;
 
 type Patch = Partial<Pick<EditablePin, "type" | "name" | "externalUrl" | "description" | "author">>;
 
@@ -59,6 +70,8 @@ export const ItemCreateStep = ({
   const client = useAtomValue(clientAtom);
   const insets = useSafeAreaInsets();
   const [isImporting, setIsImporting] = useState(false);
+  // 再描画でボタンが無効になる前の二度押しで、取り込みが 2 本走らないようにする
+  const importingRef = useRef(false);
   const boothItemId = parseBoothItemId(pin.externalUrl ?? "");
   // 取り込みの途中で画面を離れたら、届いた結果でピンを書き換えない
   const mountedRef = useRef(true);
@@ -70,9 +83,10 @@ export const ItemCreateStep = ({
   }, []);
 
   // BOOTH から分かった項目だけを埋める。分からない項目 (説明や、推し量れない種類) は今の入力のまま残す
-  const importFromBooth = useCallback(async () => {
-    if (!boothItemId || isImporting) return;
+  const importFromBooth = async () => {
+    if (!boothItemId || importingRef.current) return;
 
+    importingRef.current = true;
     setIsImporting(true);
     try {
       const booth = await fetchBoothItem(boothItemId);
@@ -82,11 +96,11 @@ export const ItemCreateStep = ({
         return;
       }
 
-      // 作者が見つからなければ null、選び済みか検索に失敗して分からなければ undefined。
+      // 作者が見つからなければ null、検索に失敗したか探しきれずに分からなければ undefined。
+      // 選んでいた作者は前のアイテムや別のショップのものでありうるので、ショップの作者が見つかれば替える。
+      // 見つからないときは、わざと選んだ作者 (作者の VR-SNS のアカウントなど) でありうるので残す。
       // 検索に失敗したときに登録画面を開くと、同じショップの作者を二重に作りかねないので、作者は手入力に任せる
-      const author = pin.author
-        ? undefined
-        : await findShopAuthor(client, booth.shop.subdomain).catch(() => undefined);
+      const author = await findShopAuthor(client, booth.shop.subdomain).catch(() => undefined);
       if (!mountedRef.current) return;
 
       onChange({
@@ -96,13 +110,14 @@ export const ItemCreateStep = ({
         ...(author ? { author: toPinAuthor(author) } : {}),
       });
       // 作者の登録画面はプラットフォームを選んでから開ける (作者の行と同じ)
-      if (author === null && platform) {
+      if (author === null && !pin.author && platform) {
         onRegisterAuthor({ platformId: null, name: booth.shop.name, platformIdentifier: booth.shop.url });
       }
     } finally {
+      importingRef.current = false;
       if (mountedRef.current) setIsImporting(false);
     }
-  }, [boothItemId, client, isImporting, onChange, onRegisterAuthor, pin.author, platform]);
+  };
 
   return (
     <>
@@ -121,6 +136,8 @@ export const ItemCreateStep = ({
             <CatalystTextField
               value={pin.externalUrl ?? ""}
               onChangeText={(externalUrl) => onChange({ externalUrl })}
+              // 取り込みの結果で URL と名前を書き換えるので、待つ間に入れた値が消えないよう触らせない
+              editable={!isImporting}
               placeholder="https://booth.pm/ja/items/..."
               autoCapitalize="none"
               autoCorrect={false}
@@ -134,7 +151,9 @@ export const ItemCreateStep = ({
               onPress={() => void importFromBooth()}
               className="self-start"
             >
-              {isImporting && <ActivityIndicator size="small" />}
+              {isImporting && (
+                <ActivityIndicator size="small" colorClassName="accent-light-tint dark:accent-dark-tint" />
+              )}
               <CatalystButtonText>BOOTH から取り込む</CatalystButtonText>
             </CatalystButton>
           </FormField>
@@ -168,8 +187,9 @@ export const ItemCreateStep = ({
             <CatalystTextField
               value={pin.name}
               onChangeText={(name) => onChange({ name })}
+              editable={!isImporting}
               placeholder="例：ネオンジャケット"
-              maxLength={128}
+              maxLength={MAX_NAME_LENGTH}
               className={TEXT_INPUT_CLASS_NAME}
             />
           </FormField>
@@ -201,12 +221,25 @@ export const ItemCreateStep = ({
   );
 };
 
-// ショップの作者は、プラットフォーム無し・ショップのサブドメインを ID としてサーバーに保存されている。
-// 検索は名前と ID の部分一致なので、ID が一致するものを選ぶ
-const findShopAuthor = async (client: Catalyst, subdomain: string): Promise<EpicleseAuthorResponse | null> => {
-  const { data } = await client.epiclese.v1.authors.get({ query: { q: subdomain }, throwOnError: true });
-  const identifier = subdomain.toLowerCase();
-  return (
-    data.items.find((author) => !author.platform && author.platformIdentifier.toLowerCase() === identifier) ?? null
-  );
+// ショップの作者は、プラットフォーム無しで、ショップのサブドメインか URL を ID に持つ。
+// 検索は名前と ID の部分一致なので、ID が一致するものを選ぶ。1 ページ目に無くても登録済みでありうるので、次のページも見る。
+// offset は件数ではなくページの番号。ありふれたサブドメインで延々と引かないよう、MAX_AUTHOR_PAGES ページで諦める。
+// 諦めたときは未登録とは言い切れないので、登録画面を開かないよう undefined (分からない) を返す
+const findShopAuthor = async (
+  client: Catalyst,
+  subdomain: string,
+): Promise<EpicleseAuthorResponse | null | undefined> => {
+  // 1 ページ目は offset を付けない (ほかの一覧と同じ)
+  let offset: number | undefined;
+  for (let i = 0; i < MAX_AUTHOR_PAGES; i++) {
+    const { data }: { data: EpicleseAuthorsResponse } = await client.epiclese.v1.authors.get({
+      query: { q: subdomain, limit: AUTHOR_PAGE_SIZE, offset },
+      throwOnError: true,
+    });
+    const found = data.items.find((author) => !author.platform && isShopAuthorId(author.platformIdentifier, subdomain));
+    if (found) return found;
+    if (data.page.next == null) return null;
+    offset = data.page.next;
+  }
+  return undefined;
 };
